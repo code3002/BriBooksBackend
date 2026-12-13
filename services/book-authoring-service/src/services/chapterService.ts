@@ -1,5 +1,5 @@
 import { prisma } from '@bribooks/database';
-import { NotFoundError, AuthorizationError } from '@bribooks/shared';
+import { NotFoundError, AuthorizationError, ConflictError, ValidationError } from '@bribooks/shared';
 
 export class ChapterService {
     // Create chapter
@@ -145,27 +145,51 @@ export class ChapterService {
         userId: string,
         chapterOrders: { chapterId: string; order: number }[]
     ) {
-        const book = await prisma.book.findUnique({
-            where: { id: bookId },
-        });
-
-        if (!book) {
-            throw new NotFoundError('Book');
+        const ids = new Set<string>();
+        const positions = new Set<number>();
+        for (const { chapterId, order } of chapterOrders) {
+            if (ids.has(chapterId) || positions.has(order)) {
+                throw new ValidationError('Chapter IDs and positions must be unique');
+            }
+            ids.add(chapterId);
+            positions.add(order);
         }
 
-        if (book.authorId !== userId) {
-            throw new AuthorizationError('You can only reorder chapters in your own books');
-        }
+        const changes = JSON.stringify(chapterOrders);
+        try {
+            await prisma.$transaction(async tx => {
+                // Serialize reorders of the same book and hold ownership stable until commit.
+                const [book] = await tx.$queryRaw<{ authorId: string }[]>`
+                    SELECT "authorId" FROM "Book" WHERE id = ${bookId} FOR UPDATE
+                `;
+                if (!book) throw new NotFoundError('Book');
+                if (book.authorId !== userId) {
+                    throw new AuthorizationError('You can only reorder chapters in your own books');
+                }
+                if (!chapterOrders.length) return;
 
-        // Update all chapters in a transaction
-        await prisma.$transaction(
-            chapterOrders.map(({ chapterId, order }) =>
-                prisma.chapter.update({
-                    where: { id: chapterId },
-                    data: { order },
-                })
-            )
-        );
+                // Positive positions are unique per book. Stage at negative targets so
+                // cycles and swaps never collide with a chapter awaiting its move.
+                const count = await tx.$executeRaw`
+                    UPDATE "Chapter" AS c SET "order" = -move."order"
+                    FROM jsonb_to_recordset(${changes}::jsonb) AS move("chapterId" text, "order" int)
+                    WHERE c."bookId" = ${bookId} AND c.id = move."chapterId"
+                `;
+                if (count !== chapterOrders.length) throw new NotFoundError('Chapter');
+
+                await tx.$executeRaw`
+                    UPDATE "Chapter" AS c SET "order" = move."order", "updatedAt" = CURRENT_TIMESTAMP
+                    FROM jsonb_to_recordset(${changes}::jsonb) AS move("chapterId" text, "order" int)
+                    WHERE c."bookId" = ${bookId} AND c.id = move."chapterId"
+                `;
+            });
+        } catch (error) {
+            const dbError = error as { code?: string; meta?: { code?: string } };
+            if (dbError?.code === 'P2010' && dbError.meta?.code === '23505') {
+                throw new ConflictError('A chapter already occupies the requested position');
+            }
+            throw error;
+        }
 
         return { message: 'Chapters reordered successfully' };
     }
