@@ -23,13 +23,13 @@ export class SafetyService {
         const issues: string[] = [];
 
         // 1. Check for profanity
-        const profanityResult = profanityFilter.checkProfanity(text);
+        const lowerText = text.toLowerCase();
+        const { profanityResult, sensitiveTopics } = profanityFilter.scan(lowerText);
         if (profanityResult.hasProfanity) {
             issues.push(`Inappropriate language detected: ${profanityResult.detectedWords.join(', ')}`);
         }
 
         // 2. Check for sensitive topics
-        const sensitiveTopics = profanityFilter.checkSensitiveTopics(text);
         if (sensitiveTopics.length > 0) {
             issues.push(`Sensitive topics found: ${sensitiveTopics.join(', ')}`);
         }
@@ -39,7 +39,7 @@ export class SafetyService {
         let safetyScore = 1 - severityScore;
 
         // 4. Check age appropriateness
-        const ageIssues = this.checkAgeAppropriateness(text, ageGroup);
+        const ageIssues = this.checkAgeAppropriateness(lowerText, ageGroup);
         if (ageIssues.length > 0) {
             issues.push(...ageIssues);
             safetyScore *= 0.8; // Reduce score for age-inappropriate content
@@ -60,9 +60,8 @@ export class SafetyService {
     /**
      * Check age appropriateness
      */
-    private checkAgeAppropriateness(text: string, ageGroup: AgeGroup): string[] {
+    private checkAgeAppropriateness(lowerText: string, ageGroup: AgeGroup): string[] {
         const issues: string[] = [];
-        const lowerText = text.toLowerCase();
 
         // Age-specific checks
         if (ageGroup === AgeGroup.TODDLER || ageGroup === AgeGroup.PRESCHOOL) {
@@ -70,15 +69,20 @@ export class SafetyService {
             if (lowerText.includes('scary') || lowerText.includes('afraid')) {
                 issues.push('Content may be too scary for toddlers/preschoolers');
             }
-            if (text.split(' ').length > 200) {
+            // split(' ').length > 200 iff there are at least 200 literal spaces.
+            let offset = -1;
+            for (let i = 0; i < 200; i++) {
+                offset = lowerText.indexOf(' ', offset + 1);
+                if (offset < 0) break;
+            }
+            if (offset >= 0) {
                 issues.push('Content may be too long for this age group');
             }
         }
 
         if (ageGroup === AgeGroup.TODDLER) {
             // Check for complex words (more than 3 syllables)
-            const complexWords = this.findComplexWords(text);
-            if (complexWords.length > 5) {
+            if (this.hasComplexLanguage(lowerText)) {
                 issues.push('Language may be too complex for toddlers');
             }
         }
@@ -86,16 +90,23 @@ export class SafetyService {
         return issues;
     }
 
-    /**
-     * Find complex words (simple heuristic: words with many syllables)
-     */
-    private findComplexWords(text: string): string[] {
-        const words = text.toLowerCase().match(/\b[a-z]+\b/g) || [];
-        return words.filter(word => {
-            // Simple syllable count heuristic
-            const syllables = word.match(/[aeiouy]+/g)?.length || 0;
-            return syllables > 3 && word.length > 8;
-        });
+    private hasComplexLanguage(text: string): boolean {
+        const words = /\b[a-z]{9,}\b/g;
+        let count = 0;
+        let match;
+        while ((match = words.exec(text))) {
+            let groups = 0;
+            let previousVowel = false;
+            for (const char of match[0]) {
+                const vowel = 'aeiouy'.includes(char);
+                if (vowel && !previousVowel && ++groups === 4) {
+                    if (++count > 5) return true;
+                    break;
+                }
+                previousVowel = vowel;
+            }
+        }
+        return false;
     }
 
     /**
