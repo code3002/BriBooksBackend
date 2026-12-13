@@ -1,3 +1,4 @@
+import { appendTranscript, commitText, hasUnsavedText, swapPositions } from "../lib/authoring";
 import React, { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -68,9 +69,11 @@ export const BookEditorPage: React.FC = () => {
   const [book, setBook] = useState<Book | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [currentChapter, setCurrentChapter] = useState<Chapter | null>(null);
-  const [isChapterDirty, setIsChapterDirty] = useState(false);
+  const savedChapter = chapters.find(chapter => chapter.id === currentChapter?.id);
+  const isChapterDirty = hasUnsavedText(savedChapter, currentChapter);
   const [isEditingBook, setIsEditingBook] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [changingChapters, setChangingChapters] = useState(false);
   const [bookForm, setBookForm] = useState({
     title: "",
     description: "",
@@ -105,9 +108,8 @@ export const BookEditorPage: React.FC = () => {
   // Append voice transcript to current chapter content
   useEffect(() => {
     if (transcript && currentChapter) {
-      setIsChapterDirty(true);
       setCurrentChapter((prev) =>
-        prev ? { ...prev, content: `${prev.content}${prev.content && !prev.content.endsWith(' ') ? ' ' : ''}${transcript}` } : prev,
+        prev ? { ...prev, content: appendTranscript(prev.content, transcript) } : prev,
       );
       resetTranscript();
     }
@@ -186,8 +188,8 @@ export const BookEditorPage: React.FC = () => {
         const response = await booksService.createBook(
           bookForm.title,
           bookForm.description,
-          bookForm.ageGroup || 'MIDDLE_GRADE', // Default if not set
-          bookForm.tags || [],
+          bookForm.ageGroup,
+          bookForm.tags,
           selectedTheme
         );
         alert('Book created successfully!');
@@ -210,8 +212,7 @@ export const BookEditorPage: React.FC = () => {
         title: currentChapter.title,
         content: currentChapter.content,
       });
-      setIsChapterDirty(false);
-      setChapters((previous) => previous.map((chapter) => chapter.id === currentChapter.id ? currentChapter : chapter));
+      setChapters(previous => commitText(previous, currentChapter));
       setEditorError('');
       return true;
     } catch (error) {
@@ -225,7 +226,7 @@ export const BookEditorPage: React.FC = () => {
 
   // Switch chapters, warning the user about unsaved edits to avoid silent data loss.
   const selectChapter = (chapter: Chapter) => {
-    if (chapter.id === currentChapter?.id) return;
+    if (chapter.id === currentChapter?.id || isListening || isVoiceProcessing) return;
     if (
       isChapterDirty &&
       !window.confirm(
@@ -234,11 +235,11 @@ export const BookEditorPage: React.FC = () => {
     ) {
       return;
     }
-    setIsChapterDirty(false);
     setCurrentChapter(chapter);
   };
 
   const createChapter = async () => {
+    if (changingChapters || saving || isListening || isVoiceProcessing) return;
     if (!book) {
       alert('Please create a book first');
       return;
@@ -249,95 +250,57 @@ export const BookEditorPage: React.FC = () => {
       return;
     }
 
-    if (isChapterDirty && !(await saveChapter())) return;
-
+    setChangingChapters(true);
     try {
+      if (isChapterDirty && !(await saveChapter())) return;
       const newChapter = await booksService.createChapter(book.id, {
         title: newChapterTitle,
         content: "",
-        order: chapters.length + 1,
+        order: (chapters.at(-1)?.order ?? 0) + 1,
       });
 
-      setChapters([...chapters, newChapter.data]);
-      setCurrentChapter(newChapter.data);
-      setIsChapterDirty(false);
+      setChapters(previous => [...previous, newChapter.data]);
+      // Keep edits or selection changes made while the requests were in flight.
+      setCurrentChapter(latest => latest === currentChapter ? newChapter.data : latest);
       setNewChapterTitle("");
     } catch (error) {
       console.error("Error creating chapter:", error);
       alert('Failed to create chapter. Please try again.');
+    } finally {
+      setChangingChapters(false);
     }
   };
 
   const deleteChapter = async (chapterId: string) => {
     if (!confirm("Are you sure you want to delete this chapter?")) return;
 
+    setChangingChapters(true);
     try {
       await booksService.deleteChapter(chapterId);
-      const updatedChapters = chapters.filter((ch) => ch.id !== chapterId);
-      setChapters(updatedChapters);
-      if (currentChapter?.id === chapterId && updatedChapters.length > 0) {
-        setCurrentChapter(updatedChapters[0]);
-      } else if (currentChapter?.id === chapterId) {
-        setCurrentChapter(null);
-      }
+      setChapters(previous => previous.filter(chapter => chapter.id !== chapterId));
+      setCurrentChapter(latest => latest?.id === chapterId
+        ? chapters.find(chapter => chapter.id !== chapterId) ?? null
+        : latest);
     } catch (error) {
       console.error("Error deleting chapter:", error);
+    } finally {
+      setChangingChapters(false);
     }
   };
 
-  const moveChapterUp = async (chapter: Chapter) => {
-    if (chapter.order === 1) return;
-
-    const aboveChapter = chapters.find((ch) => ch.order === chapter.order - 1);
-    if (!aboveChapter) return;
-
+  const moveChapter = async (from: number, to: number) => {
+    if (!book || !chapters[to]) return;
+    setChangingChapters(true);
     try {
-      await booksService.updateChapter(chapter.id, {
-        order: chapter.order - 1,
-      });
-      await booksService.updateChapter(aboveChapter.id, {
-        order: aboveChapter.order + 1,
-      });
-
-      const updatedChapters = chapters
-        .map((ch) => {
-          if (ch.id === chapter.id) return { ...ch, order: ch.order - 1 };
-          if (ch.id === aboveChapter.id) return { ...ch, order: ch.order + 1 };
-          return ch;
-        })
-        .sort((a, b) => a.order - b.order);
-
-      setChapters(updatedChapters);
-    } catch (error) {
-      console.error("Error moving chapter:", error);
-    }
-  };
-
-  const moveChapterDown = async (chapter: Chapter) => {
-    if (chapter.order === chapters.length) return;
-
-    const belowChapter = chapters.find((ch) => ch.order === chapter.order + 1);
-    if (!belowChapter) return;
-
-    try {
-      await booksService.updateChapter(chapter.id, {
-        order: chapter.order + 1,
-      });
-      await booksService.updateChapter(belowChapter.id, {
-        order: belowChapter.order - 1,
-      });
-
-      const updatedChapters = chapters
-        .map((ch) => {
-          if (ch.id === chapter.id) return { ...ch, order: ch.order + 1 };
-          if (ch.id === belowChapter.id) return { ...ch, order: ch.order - 1 };
-          return ch;
-        })
-        .sort((a, b) => a.order - b.order);
-
-      setChapters(updatedChapters);
-    } catch (error) {
-      console.error("Error moving chapter:", error);
+      await booksService.reorderChapters(book.id, [
+        { chapterId: chapters[from].id, order: chapters[to].order },
+        { chapterId: chapters[to].id, order: chapters[from].order },
+      ]);
+      setChapters(previous => swapPositions(previous, from, to));
+    } catch {
+      setEditorError("Could not move the chapter. Please try again.");
+    } finally {
+      setChangingChapters(false);
     }
   };
 
@@ -346,15 +309,7 @@ export const BookEditorPage: React.FC = () => {
 
     if (!confirm('Are you ready to publish this book? It will be available for readers worldwide.')) return;
 
-    if (isChapterDirty && currentChapter) {
-      try {
-        await booksService.updateChapter(currentChapter.id, { title: currentChapter.title, content: currentChapter.content });
-        setIsChapterDirty(false);
-      } catch {
-        setEditorError('Save this chapter before publishing.');
-        return;
-      }
-    }
+    if (isChapterDirty && !(await saveChapter())) return;
 
     try {
       await booksService.publishBook(book.id);
@@ -427,6 +382,7 @@ export const BookEditorPage: React.FC = () => {
               </Button>
               {book && book.status !== "PUBLISHED" && (
                 <Button
+                  disabled={saving || changingChapters || isListening || isVoiceProcessing}
                   onClick={publishBook}
                   className="bg-green-600 hover:bg-green-700"
                 >
@@ -519,7 +475,7 @@ export const BookEditorPage: React.FC = () => {
         <div className="w-full bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] p-5 lg:w-80 lg:shrink-0 lg:border-b-0 lg:border-r lg:p-6 lg:overflow-y-auto">
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-semibold text-slate-900">Chapters</h3>
-            <Button size="sm" onClick={createChapter} disabled={!book}>
+            <Button size="sm" onClick={createChapter} disabled={!book || changingChapters || saving || isListening || isVoiceProcessing}>
               <Plus className="h-4 w-4 mr-1" />
               Add
             </Button>
@@ -539,7 +495,7 @@ export const BookEditorPage: React.FC = () => {
           )}
 
           <div className="space-y-2">
-            {chapters.map((chapter) => (
+            {chapters.map((chapter, index) => (
               <div
                 key={chapter.id}
                 className={`p-3 rounded-lg border cursor-pointer transition-colors ${currentChapter?.id === chapter.id
@@ -563,9 +519,9 @@ export const BookEditorPage: React.FC = () => {
                       size="sm"
                       onClick={(e) => {
                         e.stopPropagation();
-                        moveChapterUp(chapter);
+                        moveChapter(index, index - 1);
                       }}
-                      disabled={chapter.order === 1}
+                      disabled={changingChapters || index === 0}
                     >
                       <ChevronUp className="h-3 w-3" />
                     </Button>
@@ -574,15 +530,16 @@ export const BookEditorPage: React.FC = () => {
                       size="sm"
                       onClick={(e) => {
                         e.stopPropagation();
-                        moveChapterDown(chapter);
+                        moveChapter(index, index + 1);
                       }}
-                      disabled={chapter.order === chapters.length}
+                      disabled={changingChapters || index === chapters.length - 1}
                     >
                       <ChevronDown className="h-3 w-3" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={changingChapters || saving || isListening || isVoiceProcessing}
                       onClick={(e) => {
                         e.stopPropagation();
                         deleteChapter(chapter.id);
@@ -608,7 +565,7 @@ export const BookEditorPage: React.FC = () => {
           {currentChapter ? (
             <div className="max-w-4xl mx-auto">
               <div className="story-panel p-5 shadow-lg sm:p-8">
-                <p className="story-label mb-5 text-primary">Chapter {currentChapter.order} · {showPreview ? 'Preview' : 'Writing desk'}</p>
+                <p className="story-label mb-5 text-primary">Chapter {savedChapter?.order ?? currentChapter.order} · {showPreview ? 'Preview' : 'Writing desk'}</p>
                 {editorError && <p role="alert" className="mb-4 text-sm font-semibold text-red-700">{editorError}</p>}
                 {showPreview ? <article className="min-h-[430px]"><h2 className="story-display mb-7 text-3xl">{currentChapter.title}</h2><p className="whitespace-pre-wrap text-lg leading-8">{currentChapter.content || 'Your story will appear here as you write.'}</p></article> : <>
                 <div className="mb-6">
@@ -616,7 +573,6 @@ export const BookEditorPage: React.FC = () => {
                     type="text"
                     value={currentChapter.title}
                     onChange={(e) => {
-                      setIsChapterDirty(true);
                       setCurrentChapter({
                         ...currentChapter,
                         title: e.target.value,
@@ -632,7 +588,6 @@ export const BookEditorPage: React.FC = () => {
                     aria-describedby="voice-recording-status"
                     value={currentChapter.content}
                     onChange={(e) => {
-                      setIsChapterDirty(true);
                       setCurrentChapter({
                         ...currentChapter,
                         content: e.target.value,
@@ -648,7 +603,7 @@ export const BookEditorPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void toggleListening()}
-                        disabled={isVoiceProcessing}
+                        disabled={isVoiceProcessing || (changingChapters && !isListening)}
                         aria-label={isVoiceProcessing ? 'Transcribing recording' : isListening ? 'Stop voice recording' : 'Start voice recording'}
                         aria-pressed={isListening}
                         className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full shadow-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-80 ${isListening
@@ -693,7 +648,7 @@ export const BookEditorPage: React.FC = () => {
                         .filter((word) => word.length > 0).length
                     }
                   </div>
-                  <Button onClick={saveChapter} disabled={saving}>
+                  <Button onClick={saveChapter} disabled={saving || changingChapters}>
                     <Save className="h-4 w-4 mr-2" />
                     {saving ? "Saving..." : "Save Chapter"}
                   </Button>
@@ -723,7 +678,6 @@ export const BookEditorPage: React.FC = () => {
           chapterContent={currentChapter.content}
           ageGroup={book?.ageGroup || "MIDDLE_GRADE"}
           onApplySuggestion={(content) => {
-            setIsChapterDirty(true);
             setCurrentChapter({ ...currentChapter, content });
           }}
           onAddIllustration={(illustration) => {

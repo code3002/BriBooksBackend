@@ -1,12 +1,21 @@
 import { Request, Response, NextFunction } from 'express';
 import { chapterService } from '../services/chapterService';
 import { z } from 'zod';
+import { ValidationError } from '@bribooks/shared';
+
+function parseChapter<S extends z.ZodTypeAny>(schema: S, body: unknown): z.output<S> {
+    const result = schema.safeParse({ body });
+    if (!result.success) throw new ValidationError('Invalid chapter data', result.error.issues);
+    return result.data;
+}
+
+const chapterPosition = z.number().int().min(1).max(2147483647);
 
 const createChapterSchema = z.object({
     body: z.object({
         title: z.string().min(1, 'Title is required').max(200),
         content: z.string().default(''),
-        order: z.number().int().min(1),
+        order: chapterPosition,
         illustrationUrls: z.array(z.string().url()).optional(),
     }),
 });
@@ -15,7 +24,7 @@ const updateChapterSchema = z.object({
     body: z.object({
         title: z.string().min(1).max(200).optional(),
         content: z.string().optional(),
-        order: z.number().int().min(1).optional(),
+        order: chapterPosition.optional(),
         illustrationUrls: z.array(z.string().url()).optional(),
     }),
 });
@@ -25,7 +34,7 @@ const reorderChaptersSchema = z.object({
         chapters: z.array(
             z.object({
                 chapterId: z.string().uuid(),
-                order: z.number().int().min(1),
+                order: chapterPosition,
             })
         ),
     }),
@@ -37,7 +46,7 @@ export class ChapterController {
         try {
             if (!req.user) throw new Error('User not authenticated');
 
-            const validated = createChapterSchema.parse({ body: req.body });
+            const validated = parseChapter(createChapterSchema, req.body);
             const chapter = await chapterService.createChapter(
                 req.params.bookId,
                 req.user.userId,
@@ -72,7 +81,7 @@ export class ChapterController {
         try {
             if (!req.user) throw new Error('User not authenticated');
 
-            const validated = updateChapterSchema.parse({ body: req.body });
+            const validated = parseChapter(updateChapterSchema, req.body);
             const chapter = await chapterService.updateChapter(
                 req.params.id,
                 req.user.userId,
@@ -123,7 +132,7 @@ export class ChapterController {
         try {
             if (!req.user) throw new Error('User not authenticated');
 
-            const validated = reorderChaptersSchema.parse({ body: req.body });
+            const validated = parseChapter(reorderChaptersSchema, req.body);
             const result = await chapterService.reorderChapters(
                 req.params.bookId,
                 req.user.userId,

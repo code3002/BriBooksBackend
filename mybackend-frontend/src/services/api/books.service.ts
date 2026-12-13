@@ -1,3 +1,4 @@
+import { bookPayload } from "../../lib/authoring";
 import axios from "axios";
 
 const PUBLISHING_API_URL = "/api/publishing/books";
@@ -115,13 +116,7 @@ export const booksService = {
   },
 
   async createBook(title: string, description: string, ageGroup: string, tags?: string[], themeId?: string) {
-    const response = await axios.post(BOOK_API_URL, {
-      title,
-      description,
-      ageGroup,
-      tags: tags || [],
-      themeId,
-    });
+    const response = await axios.post(BOOK_API_URL, bookPayload(title, description, ageGroup, tags, themeId));
     return response.data;
   },
 
@@ -178,6 +173,10 @@ export const booksService = {
   ) {
     const response = await axios.put(`/api/chapters/${chapterId}`, chapterData);
     return response.data;
+  },
+
+  async reorderChapters(bookId: string, chapters: { chapterId: string; order: number }[]) {
+    await axios.post(`${BOOK_API_URL}/${bookId}/chapters/reorder`, { chapters });
   },
 
   async deleteChapter(chapterId: string) {

@@ -23,53 +23,45 @@ const SENSITIVE_TOPICS = [
     'alcohol', 'drug', 'cigarette', 'smoke',
 ];
 
+const profanityPatterns = PROFANITY_LIST.map(word => new RegExp(`\\b${word}\\b`, 'g'));
+const topicPatterns = SENSITIVE_TOPICS.map(word => new RegExp(`\\b${word}\\b`));
+const anyTerm = new RegExp(`\\b(?:${[...PROFANITY_LIST, ...SENSITIVE_TOPICS].join('|')})\\b`);
+
 export class ProfanityFilter {
-    /**
-     * Check text for profanity and inappropriate content
-     */
-    checkProfanity(text: string): ProfanityCheckResult {
-        const lowerText = text.toLowerCase();
-        const detectedWords: string[] = [];
-        const positions: Array<{ word: string; index: number }> = [];
-
-        // Check for profanity
-        for (const word of PROFANITY_LIST) {
-            const regex = new RegExp(`\\b${word}\\b`, 'gi');
-            const matches = lowerText.matchAll(regex);
-
-            for (const match of matches) {
-                if (!detectedWords.includes(word)) {
-                    detectedWords.push(word);
-                }
-                positions.push({
-                    word,
-                    index: match.index || 0,
-                });
-            }
+    // Most submissions have no hits. Avoid scanning them once per dictionary entry.
+    scan(lowerText: string) {
+        if (!anyTerm.test(lowerText)) {
+            return {
+                profanityResult: { hasProfanity: false, detectedWords: [], positions: [] },
+                sensitiveTopics: [],
+            };
         }
-
         return {
-            hasProfanity: detectedWords.length > 0,
-            detectedWords,
-            positions,
+            profanityResult: this.checkProfanity(lowerText),
+            sensitiveTopics: this.checkSensitiveTopics(lowerText),
         };
     }
 
-    /**
-     * Check for sensitive topics
-     */
-    checkSensitiveTopics(text: string): string[] {
+    checkProfanity(text: string): ProfanityCheckResult {
         const lowerText = text.toLowerCase();
-        const found: string[] = [];
-
-        for (const topic of SENSITIVE_TOPICS) {
-            const regex = new RegExp(`\\b${topic}\\b`, 'i');
-            if (regex.test(lowerText)) {
-                found.push(topic);
+        const detectedWords: string[] = [];
+        const positions: ProfanityCheckResult['positions'] = [];
+        for (let i = 0; i < profanityPatterns.length; i++) {
+            const pattern = profanityPatterns[i];
+            const word = PROFANITY_LIST[i];
+            let match = pattern.exec(lowerText);
+            if (match) detectedWords.push(word);
+            while (match) {
+                positions.push({ word, index: match.index });
+                match = pattern.exec(lowerText);
             }
         }
+        return { hasProfanity: detectedWords.length > 0, detectedWords, positions };
+    }
 
-        return found;
+    checkSensitiveTopics(text: string): string[] {
+        const lowerText = text.toLowerCase();
+        return SENSITIVE_TOPICS.filter((_, i) => topicPatterns[i].test(lowerText));
     }
 
     /**
