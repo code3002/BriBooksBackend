@@ -5,3 +5,5 @@ export * from './utils/errors';
 export * from './middleware/auth';
 export * from './middleware/validation';
 export * from './middleware/errorHandler';
+export * from './utils/lifecycle';
+export * from './service';
