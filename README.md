@@ -325,3 +325,7 @@ MIT License
 ---
 
 Built with ❤️ for children's book authors
+
+## Performance and reliability
+
+See [the verification and deployment guide](docs/reliability.md) for generated tests, PostgreSQL integration checks, profiling budgets, worker pools and graceful shutdown.
