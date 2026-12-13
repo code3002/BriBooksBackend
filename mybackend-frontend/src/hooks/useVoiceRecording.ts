@@ -1,3 +1,4 @@
+import { arrayBufferToBase64 } from '../lib/authoring';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { aiService } from '../services/api/ai.service';
 
@@ -16,16 +17,6 @@ interface UseVoiceRecordingReturn {
 const MAX_RECORDING_MS = 60_000;
 const MAX_AUDIO_BYTES = 6_000_000;
 const supportedMimeTypes = ['audio/webm', 'audio/ogg', 'audio/mp4'];
-
-function arrayBufferToBase64(buffer: ArrayBuffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-    }
-    return btoa(binary);
-}
 
 function getErrorMessage(error: unknown) {
     const candidate = error as { response?: { data?: { error?: { message?: string } } }; message?: string };
