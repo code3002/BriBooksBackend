@@ -1,3 +1,4 @@
+import { Agent } from 'node:http';
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -47,10 +48,14 @@ const services = [
     ['admin-service', ['admin']],
 ] as const;
 
+// Node pools by host and port. Limit idle sockets without timing out slow requests.
+const upstreamAgent = new Agent({ keepAlive: true, maxFreeSockets: 8 });
+
 for (const [name, routes] of services) {
     const target = `http://localhost:${servicePort(name)}`;
     app.use(routes.map(route => `/api/${route}`), createProxyMiddleware({
         target,
+        agent: upstreamAgent,
         changeOrigin: true,
         logLevel: 'silent',
         onError(error, _req, res) {
