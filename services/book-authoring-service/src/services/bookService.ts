@@ -154,9 +154,7 @@ export class BookService {
     async publishBook(bookId: string, userId: string) {
         const book = await prisma.book.findUnique({
             where: { id: bookId },
-            include: {
-                chapters: true,
-            },
+            select: { authorId: true },
         });
 
         if (!book) {
@@ -167,7 +165,16 @@ export class BookService {
             throw new AuthorizationError('You can only publish your own books');
         }
 
-        if (book.chapters.length === 0 || book.chapters.every((chapter) => !chapter.content.trim())) {
+        // ECMAScript WhiteSpace and LineTerminator characters used by String.trim().
+        const trimChars = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+        const [result] = await prisma.$queryRaw<{ hasContent: boolean }[]>`
+            SELECT EXISTS (
+                SELECT 1 FROM "Chapter"
+                WHERE "bookId" = ${bookId} AND btrim(content, ${trimChars}) <> ''
+            ) AS "hasContent"
+        `;
+
+        if (!result.hasContent) {
             throw new Error('Write at least one chapter before publishing');
         }
 
